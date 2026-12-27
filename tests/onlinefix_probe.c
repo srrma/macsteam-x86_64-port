@@ -123,16 +123,27 @@ int main(int argc, char **argv) {
     // Actual hook boundary: process tracking keeps 620; only child env uses 480.
     game = 620;
     DobbyRegisterContext launch_regs = {0};
+#if defined(__x86_64__)
+    launch_regs.general.regs.rdx = (uintptr_t)"portal2.exe -onlinefix";
+    launch_regs.general.regs.r8 = (uintptr_t)&game;
+#else
     launch_regs.general.regs.x2 = (uintptr_t)"portal2.exe -onlinefix";
     launch_regs.general.regs.x4 = (uintptr_t)&game;
+#endif
     launch_hook(NULL, &launch_regs);
     assert(game == 620 && of_session().game == 620);
     assert(session_hook(NULL, 620, 0) == 17 && observed == 480);
     uint64_t env_game = game, env_original = game, env_overlay = game;
     DobbyRegisterContext env_regs = {0};
+#if defined(__x86_64__)
+    env_regs.general.regs.rsi = (uintptr_t)&env_game;
+    env_regs.general.regs.rdx = (uintptr_t)&env_original;
+    env_regs.general.regs.r8 = (uintptr_t)&env_overlay;
+#else
     env_regs.general.regs.x1 = (uintptr_t)&env_game;
     env_regs.general.regs.x2 = (uintptr_t)&env_original;
     env_regs.general.regs.x4 = (uintptr_t)&env_overlay;
+#endif
     dobby_instrument_callback_t environment = (void *)of_overlay_hook.replacement;
     environment(NULL, &env_regs);
     assert(game == 620 && env_game == 480 && env_original == 620 && env_overlay == 620);

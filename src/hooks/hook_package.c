@@ -2,6 +2,7 @@
 #include "hooks.h"
 #include "../feats/package.h"
 #include "../steam_types.h"
+#include "../util/log.h"
 #include <stdint.h>
 
 void sx_hooks_package_set_helpers(uintptr_t pkg_parse) {
@@ -15,8 +16,15 @@ static int64_t hook_PkgParse(void *pkgInfo, void *sha, int cln, void *buf) {
     fn_PkgParse orig = (fn_PkgParse)orig_PkgParse;
     int64_t ret = orig(pkgInfo, sha, cln, buf);
 
+#if defined(__x86_64__)
+    // x86_64 BParseFromBuffer returns bool in AL only; upper RAX is caller
+    // garbage (observed 0x...c1 on every successful parse). Test AL.
+    if ((ret & 0xff) == 0 || !pkgInfo)
+        return ret;
+#else
     if (ret != 1 || !pkgInfo)
         return ret;
+#endif
 
     sx_pkg_inject((CPackageInfo_t *)pkgInfo);
     return ret;

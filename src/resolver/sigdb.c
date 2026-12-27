@@ -1,11 +1,13 @@
 // Signature database loader
 #include "sigdb.h"
+#include "../core/arch.h"
 #include "../util/log.h"
 #include "../util/file.h"
 #include "../../vendor/cJSON.h"
 
 #include <stdlib.h>
 #include <string.h>
+#include <mach-o/loader.h>
 
 static cJSON *parse_sigdb_json(const char *path) {
     size_t len = 0;
@@ -88,7 +90,16 @@ int sx_sigdb_load(const char *path, sx_sigdb_t *out) {
     if ((j = cJSON_GetObjectItem(root, "profile_version")))
         out->sigdb_version = j->valueint;
     out->steam_build = read_build_id(root, "steam_build");
+    json_copy_str(root, "arch", out->arch, sizeof(out->arch));
     json_copy_str(root, "steam_build_date", out->steam_build_date, sizeof(out->steam_build_date));
+    json_copy_str(root, "module_uuid", out->module_uuid, sizeof(out->module_uuid));
+    cJSON *layout = cJSON_GetObjectItem(root, "layout");
+    if (layout && cJSON_IsObject(layout)) {
+#define LAYOUT(key) do { cJSON *v = cJSON_GetObjectItem(layout, #key); out->key = parse_hex_addr(cJSON_IsString(v) ? v->valuestring : NULL); } while (0)
+        LAYOUT(engine_global); LAYOUT(package_cache); LAYOUT(stats_job_owner); LAYOUT(stats_job_game);
+        LAYOUT(package_cache_vtable);
+#undef LAYOUT
+    }
 
     cJSON *sigs = cJSON_GetObjectItem(root, "signatures");
     if (sigs && cJSON_IsArray(sigs) && cJSON_GetArraySize(sigs) > 0) {
@@ -104,6 +115,7 @@ int sx_sigdb_load(const char *path, sx_sigdb_t *out) {
             sx_sig_entry_t *e = &out->signatures[idx++];
             json_copy_str(sig, "name", e->name, sizeof(e->name));
             json_copy_str(sig, "aob_hex", e->aob_hex, sizeof(e->aob_hex));
+            json_copy_str(sig, "entry_hex", e->entry_hex, sizeof(e->entry_hex));
             if ((j = cJSON_GetObjectItem(sig, "reference_va")))
                 e->reference_va = parse_hex_addr(cJSON_IsString(j) ? j->valuestring : "0");
             if ((j = cJSON_GetObjectItem(sig, "deprecated")))
@@ -119,6 +131,31 @@ int sx_sigdb_load(const char *path, sx_sigdb_t *out) {
            out->sig_count, path, out->schema_version, out->sigdb_version,
            (unsigned long long)out->steam_build,
            out->steam_build_date[0] ? out->steam_build_date : "");
+    return 0;
+}
+
+// Profiles with a module_uuid are scoped to one exact steamclient build;
+// profiles without one (older arm64 sets) keep the historical unchecked path.
+int sx_sigdb_matches_image(const sx_sigdb_t *db, const void *image) {
+    const struct mach_header_64 *h = image;
+    if (!db || !h || h->magic != MH_MAGIC_64 || h->cputype != SX_CPU_TYPE ||
+        h->sizeofcmds > 1024 * 1024) return 0;
+    if (db->arch[0] && strcmp(db->arch, SX_ARCH_NAME) != 0) return 0;
+    if (!db->module_uuid[0]) return 1;
+    if (strlen(db->module_uuid) != 32) return 0;
+    const unsigned char *p = (const unsigned char *)(h + 1), *end = p + h->sizeofcmds;
+    for (unsigned i = 0; i < h->ncmds && p + sizeof(struct load_command) <= end; ++i) {
+        const struct load_command *c = (const void *)p;
+        if (c->cmdsize < sizeof(*c) || c->cmdsize > (size_t)(end - p)) return 0;
+        if (c->cmd == LC_UUID && c->cmdsize >= sizeof(struct uuid_command)) {
+            const struct uuid_command *u = (const void *)p;
+            char actual[33]; static const char hex[] = "0123456789abcdef";
+            for (int n = 0; n < 16; ++n) { actual[n*2] = hex[u->uuid[n] >> 4]; actual[n*2+1] = hex[u->uuid[n] & 15]; }
+            actual[32] = 0;
+            return !strcmp(actual, db->module_uuid);
+        }
+        p += c->cmdsize;
+    }
     return 0;
 }
 

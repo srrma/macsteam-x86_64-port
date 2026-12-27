@@ -113,6 +113,10 @@ python3 bundle_luatools.py "$APP/Contents/Resources"
 
 touch "$APP"
 
+codesign -fs - "$APP/Contents/MacOS/AchievementUploader"
+if [ -d "$APP/Contents/Frameworks/Sparkle.framework" ]; then
+    codesign -fs - --deep "$APP/Contents/Frameworks/Sparkle.framework"
+fi
 codesign -fs - "$APP"
 
 echo "Built $APP"

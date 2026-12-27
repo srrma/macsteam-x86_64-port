@@ -260,9 +260,11 @@ func makeScrollView(horizontalScroller: Bool = false) -> NSScrollView {
 extension NSButton {
     func applyCapsuleStyle() {
         bezelStyle = .rounded
+        #if compiler(>=6.2)
         if #available(macOS 26, *) {
             borderShape = .capsule
         }
+        #endif
     }
 }
 

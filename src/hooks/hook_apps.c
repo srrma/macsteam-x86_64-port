@@ -10,11 +10,22 @@
 
 static _Atomic(void *) g_app_mgr = NULL;
 
+// x86_64: CheckAppOwnership's `self` already denotes the manager object
+// (verified live), while [self+0x190] is an interior pointer, not the
+// manager — the [CUser+0x190] load in HandleLicenseList operates on a
+// different object type. So pass `self` through on both architectures;
+// only GetSubscribedApps (below) must not overwrite it on x86_64.
+#define SX_MGR(self) (self)
+
 void sx_hooks_apps_force_ready(void) {
     sx_apps_force_ready();
 }
 
+#if defined(__x86_64__)
+#define CUSER_OWNER_ACCOUNTID 0x242 // verified: CheckAppOwnership loads owner from [this+0x242] into out+0x08
+#else
 #define CUSER_OWNER_ACCOUNTID 0x27A
+#endif
 
 static uint32_t read_cuser_account_id(void *cuser) {
     if (!cuser) return 0;
@@ -40,7 +51,12 @@ static int hook_CheckAppOwnership(void *self, uint32_t appId, void *out) {
     }
 
     // No opportunistic store probing from generic ownership calls.
-    if (self) g_app_mgr = self;
+    if (self) g_app_mgr = SX_MGR(self);
+#if defined(__x86_64__)
+    // Steam creates the licensed package's record asynchronously; retry
+    // the direct injection on every ownership query until it lands.
+    sx_reconcile_inject_packages();
+#endif
     sx_reconcile_fire_library_refresh(g_app_mgr);
 
     return sx_apps_spoof_ownership(appId, result, (AppOwnershipInfo_t *)out,
@@ -70,7 +86,18 @@ static uint32_t hook_GetSubscribedApps(void *self, uint32_t *appids, uint32_t ma
     // Do not read the ownership store during subscription enumeration:
     // the Steam 1792618285 lookup crashes on this call path.
 
-    if (self) g_app_mgr = self;
+#if defined(__x86_64__)
+    // x86_64 GetSubscribedApps `self` is not CUser (verified live: it points
+    // into an array of small structs); only CheckAppOwnership carries CUser*.
+    // Keep the previously captured manager instead of overwriting it here.
+#else
+    if (self) g_app_mgr = SX_MGR(self);
+#endif
+#if defined(__x86_64__)
+    // Steam creates the licensed package's record asynchronously; retry
+    // the direct injection on every ownership query until it lands.
+    sx_reconcile_inject_packages();
+#endif
     sx_reconcile_fire_library_refresh(g_app_mgr);
 
     return sx_apps_inject_subscribed(appids, max_apps, count);
@@ -85,6 +112,11 @@ static int hook_BIsSubscribedApp(void *self, uint32_t appId) {
 
     if (sx_hook_passthrough("BIsSubscribedApp"))
         return result;
+#if defined(__x86_64__)
+    // Steam creates the licensed package's record asynchronously; retry
+    // the direct injection on every ownership query until it lands.
+    sx_reconcile_inject_packages();
+#endif
     sx_reconcile_fire_library_refresh(g_app_mgr);
 
     return sx_apps_is_subscribed(appId, result);

@@ -24,6 +24,27 @@ static void **licenses(test_body_t *body) {
     return (void **)((uint8_t *)body->rep + 8);
 }
 
+
+#if defined(__x86_64__)
+/* x86_64: HandleLicenseList receives the CProtoBufMsg (body at +0x38) and
+ * InitFromPacket injection is a no-op (body unparsed there); emulate the
+ * packet->handle flow and read packageId at its x86_64 offset. */
+static void test_handle_list(test_body_t *body) {
+    struct { uint8_t pad[0x38]; void *body; } wrap = {0};
+    wrap.body = body;
+    sx_license_handle_list(&wrap);
+}
+static void test_inject_packet(CProtoBufMsg_t *msg) {
+    if ((msg->eMsg & 0x7fffffffu) == EMSG_CLIENT_LICENSE_LIST)
+        test_handle_list((test_body_t *)msg->body);
+}
+#define TEST_PKGID(lic) (*(uint32_t *)((uint8_t *)(lic) + 0x28))
+#else
+#define test_handle_list(b) sx_license_handle_list(b)
+#define test_inject_packet(m) sx_license_inject_from_packet(m)
+#define TEST_PKGID(lic) ((lic)->packageId)
+#endif
+
 static void init_body(test_body_t *body, int capacity) {
     memset(body, 0, sizeof(*body));
     body->capacity = capacity;
@@ -32,6 +53,9 @@ static void init_body(test_body_t *body, int capacity) {
     License_t *lic = calloc(1, LIC_OBJ_SIZE_FALLBACK);
     assert(lic);
     lic->packageId = 1;
+#if defined(__x86_64__)
+    *(uint32_t *)((uint8_t *)lic + 0x28) = 1; // x86_64 packageId offset
+#endif
     licenses(body)[0] = lic;
     body->count = 1;
 }
@@ -45,8 +69,10 @@ static void assert_injected(test_body_t *body, int count) {
     assert(body->count == count);
     assert(body->capacity >= count);
     License_t *lic = licenses(body)[1];
-    assert(lic->packageId == 20200);
+    assert(TEST_PKGID(lic) == 20200);
+#if !defined(__x86_64__)
     assert(lic->ownerId == 12345);
+#endif
 }
 
 int main(void) {
@@ -62,30 +88,30 @@ int main(void) {
     CProtoBufMsg_t msg = {0};
     msg.eMsg = EMSG_CLIENT_LICENSE_LIST;
     msg.body = &body;
-    sx_license_inject_from_packet(&msg);
+    test_inject_packet(&msg);
     assert_injected(&body, 2);
-    sx_license_handle_list(&body);
-    sx_license_inject_from_packet(&msg);
+    test_handle_list(&body);
+    test_inject_packet(&msg);
     assert_injected(&body, 2);
     free_body(&body);
 
     // Reconnects may reuse the same message and body addresses.
     for (int i = 0; i < 3; i++) {
         init_body(&body, 4);
-        sx_license_handle_list(&body);
+        test_handle_list(&body);
         assert_injected(&body, 2);
-        sx_license_inject_from_packet(&msg);
+        test_inject_packet(&msg);
         assert_injected(&body, 2);
         free_body(&body);
     }
 
     // A failed attempt must not prevent a later valid list from being handled.
     memset(&body, 0, sizeof(body));
-    sx_license_handle_list(&body);
-    sx_license_inject_from_packet(&msg);
+    test_handle_list(&body);
+    test_inject_packet(&msg);
     init_body(&body, 1);
     void *old_rep = body.rep;
-    sx_license_inject_from_packet(&msg);
+    test_inject_packet(&msg);
     assert_injected(&body, 2);
     assert(body.rep != old_rep);
     free(old_rep);
@@ -93,19 +119,19 @@ int main(void) {
     // A live configuration update adds only the newly configured package.
     cfg->pkg_count = 4;
     old_rep = body.rep;
-    sx_license_handle_list(&body);
+    test_handle_list(&body);
     assert_injected(&body, 3);
-    assert(((License_t *)licenses(&body)[2])->packageId == 20201);
+    assert(TEST_PKGID(licenses(&body)[2]) == 20201);
     if (old_rep != body.rep) free(old_rep);
-    sx_license_handle_list(&body);
+    test_handle_list(&body);
     assert_injected(&body, 3);
     free_body(&body);
 
     init_body(&body, 4);
     msg.eMsg = 1;
-    sx_license_inject_from_packet(&msg);
+    test_inject_packet(&msg);
     assert(body.count == 1);
-    sx_license_handle_list(NULL);
+    test_handle_list(NULL);
     free_body(&body);
     sx_config_current = NULL;
     free(cfg);

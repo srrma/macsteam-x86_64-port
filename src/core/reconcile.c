@@ -16,11 +16,21 @@
 #include <unistd.h>
 #include "../config/config.h"
 #include "../feats/achievements.h"
+#include "../feats/package.h"
 
 static int sx_reconcile_after_inject(void);
 static int sx_reconcile_run_pending_if_ready(void);
 
 static uintptr_t g_engine_ref_fn = 0;
+
+// x86_64 profiles: reviewed CSteamEngine global + package-cache member offset.
+// Zero on arm64, which decodes both from the Steam binary at runtime instead.
+static uintptr_t g_layout_global = 0, g_layout_cache_offset = 0, g_layout_cache_vtable = 0;
+void sx_reconcile_set_layout(uintptr_t global, uintptr_t cache_offset, uintptr_t cache_vtable) {
+    g_layout_global = global;
+    g_layout_cache_offset = cache_offset;
+    g_layout_cache_vtable = cache_vtable;
+}
 
 typedef void (*fn_clearmap)(void *map_base);
 static fn_clearmap g_clearmap_fn = NULL;
@@ -195,6 +205,7 @@ void sx_reconcile_enable_live_reload(void) {
     }
 }
 
+#if !defined(__x86_64__)
 static uintptr_t decode_adrp_add(uintptr_t site) {
     uint32_t adrp = *(uint32_t *)site;
     uint32_t add  = *(uint32_t *)(site + 4);
@@ -288,6 +299,8 @@ static uintptr_t resolve_map_clear(uintptr_t wrapper, size_t *map_offset, uintpt
     return 0;
 }
 
+#endif // !__x86_64__ (ARM instruction decoding helpers above)
+
 // Read through the VM API so an unexpected Steam layout fails closed instead
 // of dereferencing a stale pointer. No cache field offsets are baked in.
 static int read_memory(uintptr_t source, void *destination, size_t size) {
@@ -297,6 +310,32 @@ static int read_memory(uintptr_t source, void *destination, size_t size) {
 }
 
 static void *resolve_package_cache(void) {
+#if defined(__x86_64__)
+    if (!g_layout_global) return NULL;
+    void *engine = *(void **)g_layout_global;
+    if (!engine) return NULL;
+    if (g_layout_cache_vtable) {
+        // Locate the embedded CPackageInfoCache by its vtable (the profile
+        // offset proved wrong on this build: it lands in a "kThread" string
+        // field). Reject missing/ambiguous matches, mirroring the arm path.
+        uintptr_t words[2048];
+        size_t count = 0;
+        for (; count < sizeof(words) / sizeof(words[0]); count++) {
+            if (!read_memory((uintptr_t)engine + count * sizeof(uintptr_t),
+                             &words[count], sizeof(words[count]))) break;
+        }
+        void *cache = NULL;
+        for (size_t i = 0; i < count; i++) {
+            if (words[i] != g_layout_cache_vtable) continue;
+            if (cache) return NULL;
+            cache = (void *)((uint8_t *)engine + i * sizeof(uintptr_t));
+        }
+        if (cache) return cache;
+        SX_WARN("[reconcile] package cache vtable not found in engine");
+        return NULL;
+    }
+    return (uint8_t *)engine + g_layout_cache_offset;
+#else
     uintptr_t global = resolve_engine_global(g_engine_ref_fn), engine = 0;
     if (!global || !g_package_cache_vtable ||
         !read_memory(global, &engine, sizeof(engine)) || !engine) return NULL;
@@ -316,6 +355,7 @@ static void *resolve_package_cache(void) {
         cache = (void *)(engine + i * sizeof(uintptr_t));
     }
     return cache;
+#endif
 }
 
 // Repair pkg-20200 in packageinfo.vdf so the re-read doesn't drop it.
@@ -347,7 +387,15 @@ void sx_reconcile_set_addrs(uintptr_t engine_ref_fn,
                             uintptr_t clearmap_fn,
                             uintptr_t readdisk_fn) {
     g_engine_ref_fn = engine_ref_fn;
+#if defined(__x86_64__)
+    // Profile ClearMap takes the CUtlMap directly: cache object starts with
+    // its vtable pointer, map members follow at +8.
+    g_clearmap_fn   = (fn_clearmap)clearmap_fn;
+    g_map_offset    = sizeof(void *);
+    g_package_cache_vtable = 0;
+#else
     g_clearmap_fn   = (fn_clearmap)resolve_map_clear(clearmap_fn, &g_map_offset, &g_package_cache_vtable);
+#endif
     g_readdisk_fn   = (fn_readdisk)readdisk_fn;
 
     if (!engine_ref_fn || !g_clearmap_fn || !readdisk_fn) {
@@ -453,6 +501,37 @@ static int sx_reconcile_run_pending_if_ready(void) {
     return sx_reconcile_after_inject();
 }
 
+#if defined(__x86_64__)
+// Inject configured packages directly into live cache records when present.
+// Map at cache+8: count@+0x24, pairs@+0x30, stride 0x20, packageId@entry+0x10,
+// CPackageInfo*@entry+0x18 (verified live). PkgParse hook covers parses that
+// go through BParseFromBuffer; this covers records Steam creates without it
+// (e.g. pkg 20200 synthesized after our license injection at login).
+void sx_reconcile_inject_packages(void) {
+    void *cache = resolve_package_cache();
+    if (!cache) return;
+    sx_config_t *cfg = atomic_load(&sx_config_current);
+    if (!cfg) return;
+    uint8_t *map = (uint8_t *)cache + 8;
+    int32_t count = *(int32_t *)(map + 0x24);
+    void **pairs = *(void ***)(map + 0x30);
+    if (!pairs || count <= 0 || count >= 100000) return;
+    for (int p = 0; p < cfg->pkg_count; p++) {
+        int32_t want = cfg->package_ids[p];
+        for (int32_t i = 0; i < count; i++) {
+            uint8_t *entry = (uint8_t *)pairs + (size_t)i * 0x20;
+            if (*(int32_t *)(entry + 0x10) != want) continue;
+            void *pkg = *(void **)(entry + 0x18);
+            SX_LOG("[reconcile] manual pkg inject: package %d record=%p", want, pkg);
+            if (pkg) sx_pkg_inject((CPackageInfo_t *)pkg);
+            break;
+        }
+    }
+}
+#else
+void sx_reconcile_inject_packages(void) {}
+#endif
+
 static int sx_reconcile_after_inject(void) {
     void *cache = resolve_package_cache();
     if (!cache) {
@@ -472,6 +551,10 @@ static int sx_reconcile_after_inject(void) {
 
     SX_LOG("[reconcile] ReadFromDisk re-read %lld package(s). PkgParse should have re-fired",
            (long long)npkgs);
+
+#if defined(__x86_64__)
+    sx_reconcile_inject_packages();
+#endif
 
     if (!g_refresh_armed) {
         SX_DBG("[reconcile] library refresh not armed, caller did not request the "

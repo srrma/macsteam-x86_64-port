@@ -41,7 +41,12 @@ int sx_apps_spoof_ownership(uint32_t appId, int origResult,
 int sx_apps_is_owned_for_depot(uint32_t appId, uint32_t depotCtxAppId, int origResult) {
     sx_config_t *g_cfg = sx_config_current;
 
-    if (origResult || !g_cfg || !sx_config_has_app(g_cfg, (int)appId))
+    // Steam calls BIsAppOwnedForDepot(depotId, appId): the first argument is
+    // the DEPOT id (verified live: app=2379782 depotCtx=2379780 for Balatro).
+    // Accept the configured app in either position.
+    if (origResult || !g_cfg ||
+        (!sx_config_has_app(g_cfg, (int)appId) &&
+         !sx_config_has_app(g_cfg, (int)depotCtxAppId)))
         return origResult;
 
     if (!g_applist_requested)

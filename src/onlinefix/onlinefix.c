@@ -16,8 +16,16 @@ static OFDispatch network_original;
 
 static void launch_hook(void *pc, DobbyRegisterContext *registers) {
     (void)pc;
+#if defined(__x86_64__)
+    // SysV positional equivalents of ARM x2 (3rd arg) and x4 (5th arg).
+    // Unverified on Intel: SpawnProcess has no x86_64 signature yet, so
+    // OnlineFix stays inactive there (of_install_resolved needs every target).
+    if (of_ready) of_start((const char *)registers->general.regs.rdx,
+                          (const uint64_t *)registers->general.regs.r8);
+#else
     if (of_ready) of_start((const char *)registers->general.regs.x2,
                           (const uint64_t *)registers->general.regs.x4);
+#endif
 }
 
 static uint32_t session_hook(void *engine, uint32_t game, uint8_t update) {

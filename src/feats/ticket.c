@@ -77,6 +77,9 @@ static void serialize_response(void *resp, int64_t totalSize, const void *ticket
 }
 
 int sx_ticket_serve_extended(void *server_this, void *reqReader, void *respWriter) {
+    // IMPL_VTABLE_SLOT 0x350 verified on x86_64 1794536281: the IPC dispatch
+    // calls the impl via movq 0x350(%rax) with the exact fn_get_ticket_impl
+    // argument layout (rdi/rsi/rdx/rcx/r8/r9 + 2 stack outs).
     if (!g_put_bytes || !g_put_tag || !g_get_bytes) {
         SX_LOG_ONCE("GetAppOwnershipTicketExtendedData: helpers unresolved");
         return 0;

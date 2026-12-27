@@ -21,3 +21,7 @@ DerivedData/
 release/
 lua-tools-auth.json
 __pycache__/
+
+build-arm64/
+build-x86_64/
+dist/

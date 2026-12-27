@@ -12,6 +12,8 @@
 
 int sx_log_level = -1;
 FILE *sx_log_file = NULL;
+// package.c (linked for sx_pkg_inject) references the resolver prologue check.
+int sx_is_function_prologue(uintptr_t addr) { (void)addr; return 0; }
 static char scratch[] = "/tmp/macsteam-refresh-test-XXXXXX";
 static int dirty, recomputed, emitted, cleared, reread;
 static uint32_t dirty_apps[64];
@@ -99,6 +101,7 @@ int main(void) {
     *(uintptr_t *)(engine + 5400) = (uintptr_t)(anchor + 0xa00); // different app cache
     *(uint32_t *)(anchor + 0x240) = 0xF8008408; // STR x8, [x0], #8
     *(uint32_t *)(anchor + 0x244) = 0x94000000 | ((0x2c0 - 0x244) / 4);
+#if !defined(__x86_64__)
     size_t map_offset = 0;
     uintptr_t vtable = 0;
     assert(resolve_engine_global((uintptr_t)anchor) == (uintptr_t)(anchor + 0x800));
@@ -112,6 +115,13 @@ int main(void) {
     *(uintptr_t *)(engine + 8000) = 0;
     assert((uintptr_t)g_clearmap_fn == (uintptr_t)(anchor + 0x2c0));
     g_clearmap_fn = clear_map; // use a safe native stub after validating the actual decoder
+#else
+    // x86_64 reconcile uses the profile layout instead of ARM decoding.
+    uintptr_t fake_global = (uintptr_t)engine;
+    sx_reconcile_set_layout((uintptr_t)&fake_global, 5648, 0);
+    sx_reconcile_set_addrs((uintptr_t)anchor, (uintptr_t)clear_map, (uintptr_t)read_disk);
+    assert(resolve_package_cache() == engine + 5648);
+#endif
     sx_reconcile_set_library_refresh_fns((uintptr_t)mark_dirty, (uintptr_t)recompute, (uintptr_t)emit);
     sx_reconcile_enable_live_reload();
     sx_reconcile_set_login_observed();

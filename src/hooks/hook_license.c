@@ -59,6 +59,10 @@ static uint8_t hook_HandleLicenseList(void *cuser, void *body) {
     sx_license_handle_list(body);
 
     uint8_t ret = orig(cuser, body);
+    // Steam may only create the licensed package's record while handling
+    // this list; inject our apps into it now that it exists (x86_64 manual
+    // path; PkgParse hook covers later parses on both architectures).
+    sx_reconcile_inject_packages();
     sx_reconcile_set_login_observed();
     if (!atomic_exchange(&g_ach_logged_on, 1) && sx_ach_spoof_enabled())
         sx_ach_spoof_sync();

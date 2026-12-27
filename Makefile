@@ -1,7 +1,14 @@
 CC       := clang
 CXX      := clang++
-ARCH     := arm64
-MIN_VER  := 15.0
+# Host arch by default; `make` (all) builds a universal binary with a real
+# slice per architecture. Override ARCH/MIN_VER/OUT_DIR/DOBBY_DIR to build
+# one slice (see the `thin` target used by `universal`).
+ARCH     ?= $(shell uname -m)
+ifeq ($(ARCH),x86_64)
+MIN_VER  ?= 11.0
+else
+MIN_VER  ?= 15.0
+endif
 
 CFLAGS   := -arch $(ARCH) -mmacosx-version-min=$(MIN_VER) \
             -std=c17 -O2 -Wall -Wextra -Wno-unused-parameter \
@@ -13,7 +20,7 @@ LDFLAGS  := -arch $(ARCH) -mmacosx-version-min=$(MIN_VER) \
 FRAMEWORKS := -framework CoreFoundation -framework CFNetwork
 
 DOBBY_REV := 5dfc8546954ce3b3198132ab13fddb89ee92cdd7
-DOBBY_DIR := build
+DOBBY_DIR := build-$(ARCH)
 DOBBY_STAMP := $(DOBBY_DIR)/.dobby-revision
 DOBBY_LIBS := $(DOBBY_DIR)/libdobby.a \
               $(DOBBY_DIR)/builtin-plugin/SymbolResolver/libdobby_symbol_resolver.a \
@@ -62,31 +69,30 @@ SRCS := src/core/loader.c \
         $(wildcard src/onlinefix/patch/universal/*.c) \
         vendor/cJSON.c
 
-OUT_DIR  := out
-ARM64_DYLIB := $(OUT_DIR)/macsteam.arm64.dylib
-X86_STUB    := $(OUT_DIR)/macsteam.x86_64.dylib
-TARGET      := $(OUT_DIR)/macsteam.dylib
+OUT_DIR  := out/$(ARCH)
+SLICE_DYLIB := $(OUT_DIR)/macsteam.dylib
+TARGET      := out/macsteam.dylib
 OBJS     := $(patsubst %.c,$(OUT_DIR)/%.o,$(SRCS))
 DEPS     := $(OBJS:.o=.d)
 
-.PHONY: all clean rebuild test probe
+.PHONY: all thin universal clean rebuild test probe
 
-all: $(TARGET)
+all: universal
 
-$(ARM64_DYLIB): $(OBJS) $(DOBBY_STAMP)
+# Real slice for both architectures; per-arch object and Dobby dirs so the
+# two builds never share objects. `thin` builds only $(ARCH)'s slice.
+universal:
+	$(MAKE) ARCH=arm64 MIN_VER=15.0 OUT_DIR=out/arm64 DOBBY_DIR=build-arm64 thin
+	$(MAKE) ARCH=x86_64 MIN_VER=11.0 OUT_DIR=out/x86_64 DOBBY_DIR=build-x86_64 thin
+	lipo -create out/arm64/macsteam.dylib out/x86_64/macsteam.dylib -output $(TARGET)
+	codesign -fs - $(TARGET)
+	@echo "==> Built: $(TARGET) (universal arm64 + x86_64)"
+
+thin: $(SLICE_DYLIB)
+
+$(SLICE_DYLIB): $(OBJS) $(DOBBY_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(DOBBY_LIBS) $(FRAMEWORKS) -lc++
-
-$(X86_STUB): src/stub_x86_64.c
-	@mkdir -p $(dir $@)
-	$(CC) -arch x86_64 -mmacosx-version-min=$(MIN_VER) \
-		-dynamiclib -install_name @rpath/macsteam.dylib \
-		-o $@ $<
-
-$(TARGET): $(ARM64_DYLIB) $(X86_STUB)
-	lipo -create $^ -output $@
-	codesign -fs - $@
-	@echo "==> Built: $@"
 
 $(OBJS): | $(DOBBY_STAMP)
 
@@ -95,7 +101,7 @@ $(OUT_DIR)/%.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -rf $(OUT_DIR)
+	rm -rf out build build-arm64 build-x86_64
 
 rebuild: clean all
 
@@ -171,9 +177,9 @@ test-steamui:
 test-live-refresh: $(OUT_DIR)/tests/hubcap_refresh_test
 	@$(OUT_DIR)/tests/hubcap_refresh_test
 
-$(OUT_DIR)/tests/hubcap_refresh_test: scripts/tests/hubcap_refresh.c src/core/reconcile.c src/core/reconcile.h src/config/config.c src/config/config.h
+$(OUT_DIR)/tests/hubcap_refresh_test: scripts/tests/hubcap_refresh.c src/core/reconcile.c src/core/reconcile.h src/config/config.c src/config/config.h src/feats/package.c src/feats/package.h
 	@mkdir -p $(dir $@)
-	$(CC) -std=c17 -Wall -Wextra -Wno-unused-parameter -Isrc -o $@ scripts/tests/hubcap_refresh.c src/config/config.c -framework CoreFoundation
+	$(CC) -std=c17 -Wall -Wextra -Wno-unused-parameter -Isrc -o $@ scripts/tests/hubcap_refresh.c src/config/config.c src/feats/package.c -framework CoreFoundation
 
 test-license: $(OUT_DIR)/tests/license_probe
 	@$(OUT_DIR)/tests/license_probe
@@ -217,7 +223,7 @@ dobby:
 	   [ "$$(cat "$(DOBBY_STAMP)" 2>/dev/null)" != "$(DOBBY_REV)" ]; then \
 		echo "==> Building Dobby from source..."; \
 		cmake -S vendor/dobby -B "$(DOBBY_DIR)" \
-			-DCMAKE_OSX_ARCHITECTURES=arm64 \
+			-DCMAKE_OSX_ARCHITECTURES=$(ARCH) \
 			-DCMAKE_OSX_DEPLOYMENT_TARGET=$(MIN_VER) \
 			-DDOBBY_DEBUG=OFF \
 			-G "Unix Makefiles"; \

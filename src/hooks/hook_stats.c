@@ -8,6 +8,8 @@
 #include "../util/log.h"
 #include <stdint.h>
 
+// 0x38 on both architectures (verified in x86_64 1794536281 InitFromPacket:
+// it clears/moves [this+0x38]).
 #define MSG_BODY_OFF          offsetof(CProtoBufMsg_t, body)
 #define SEND_HASBITS_OFF      0x10
 #define SEND_GAME_ID_OFF      0x18
@@ -144,8 +146,13 @@ static int hook_sendAndRecv(void *self, void *send, uint32_t a2,
     return orig(self, send, a2, timeOut, recv, targetType);
 }
 
-#define JOB_STEAMID_OFF           0x188
-#define JOB_GAMEID_OFF            0x190
+// arm64 defaults; x86_64 profiles override via sx_hooks_stats_set_layout.
+static uintptr_t JOB_STEAMID_OFF = 0x188;
+static uintptr_t JOB_GAMEID_OFF  = 0x190;
+void sx_hooks_stats_set_layout(uintptr_t owner_off, uintptr_t game_off) {
+    if (owner_off) JOB_STEAMID_OFF = owner_off;
+    if (game_off)  JOB_GAMEID_OFF  = game_off;
+}
 #define JOB_LOCAL_STATS_OFF       0x1A0
 #define LOCAL_STATS_CRC_OFF       0x10
 #define WORKER_RESP_COUNT_SP_OFF  0x80
@@ -158,8 +165,18 @@ static _Thread_local uintptr_t g_tl_worker_job = 0;
 static _Thread_local uint64_t  g_tl_worker_orig_steamid = 0;
 
 static int worker_appid(uintptr_t job) {
+#if defined(__x86_64__)
+    // Verified in 1794536281 worker disassembly: u64 gameID at JOB_GAMEID_OFF,
+    // appid is gid>>32 when the low dword's top byte marks a mod-type id,
+    // otherwise gid & 0xFFFFFF.
+    uint64_t gid = *(uint64_t *)(job + JOB_GAMEID_OFF);
+    if ((gid & 0xFF000000u) == 0x2000000u)
+        return (int)(gid >> 32);
+    return (int)(gid & 0xFFFFFFu);
+#else
     uint32_t gid = *(uint32_t *)(job + JOB_GAMEID_OFF);
     return (int)(gid & 0xFFFFFFu);
+#endif
 }
 
 static int run_worker_with_owner(void *job, uint64_t original, uint64_t owner) {
@@ -222,10 +239,18 @@ static int hook_worker(void *job) {
     return orig(job);
 }
 
+#if !defined(__x86_64__)
 typedef struct { uint64_t _d0, sp, _d1; struct { uint64_t x[29]; } general; } sx_arm64_ctx_t;
+#endif
 
 static void instrument_worker_resp(void *address, void *ctx_) {
     (void)address;
+#if defined(__x86_64__)
+    // transport_ret is deprecated in the x86_64 profile (never installed);
+    // hook_worker restores the real SteamID after the original returns.
+    (void)ctx_;
+    return;
+#else
     sx_arm64_ctx_t *ctx = (sx_arm64_ctx_t *)ctx_;
     uintptr_t job = (uintptr_t)ctx->general.x[19];
     if (!job) return;
@@ -255,6 +280,7 @@ static void instrument_worker_resp(void *address, void *ctx_) {
     }
     SX_LOG("[stats] app %d: cleared %u owner stat(s) from reply (local_stats=%s)",
            appId, orig_count, local_stats ? "kept" : "new");
+#endif
 }
 
 static sx_hook_def_t g_hooks[] = {

@@ -9,6 +9,7 @@
 typedef struct {
     char        name[128];
     char        aob_hex[4096];
+    char        entry_hex[256]; // Exact bytes expected at reference_va (x86_64 profiles)
     uintptr_t   reference_va;
     int         deprecated;
     int32_t     match_offset;   // bytes back from pattern hit to function start
@@ -21,9 +22,14 @@ typedef struct {
     int             schema_version;      // file format revision
     int             sigdb_version;       // signature-set revision for this Steam build
     uint64_t        steam_build;         // Steam client build id this profile targets
+    char            arch[16];
     char            steam_build_date[32];
+    char            module_uuid[33];     // LC_UUID hex; empty = unchecked (arm64 profiles)
+    uintptr_t       engine_global, package_cache, stats_job_owner, stats_job_game;
+    uintptr_t       package_cache_vtable; // CPackageInfoCache vtable VA (unslid)
 } sx_sigdb_t;
 
+int sx_sigdb_matches_image(const sx_sigdb_t *db, const void *image);
 int sx_sigdb_load(const char *path, sx_sigdb_t *out);
 void sx_sigdb_free(sx_sigdb_t *p);
 

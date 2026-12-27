@@ -43,6 +43,7 @@ sx_hook_def_t *sx_hooks_manifest_defs(void);
 
 int  sx_hooks_stats_count(void);
 sx_hook_def_t *sx_hooks_stats_defs(void);
+void sx_hooks_stats_set_layout(uintptr_t owner_off, uintptr_t game_off);
 
 int  sx_hooks_ticket_count(void);
 sx_hook_def_t *sx_hooks_ticket_defs(void);

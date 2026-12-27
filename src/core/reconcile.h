@@ -4,6 +4,8 @@
 
 #include <stdint.h>
 
+void sx_reconcile_set_layout(uintptr_t global, uintptr_t cache_offset, uintptr_t cache_vtable);
+
 void sx_reconcile_set_addrs(uintptr_t engine_ref_fn,
                             uintptr_t clearmap_fn,
                             uintptr_t readdisk_fn);
@@ -16,6 +18,7 @@ void sx_reconcile_set_library_refresh_apps(const int *app_ids, int app_count);
 
 void sx_reconcile_arm_library_refresh(void);
 
+void sx_reconcile_inject_packages(void);
 void sx_reconcile_set_login_observed(void);
 int  sx_reconcile_login_observed(void);
 

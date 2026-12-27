@@ -2,9 +2,14 @@
 import Foundation
 
 enum SteamworksShim {
-    static func isArm64(_ url: URL) -> Bool {
+    static func supportsHostArch(_ url: URL) -> Bool {
         let result = Subprocess.run("/usr/bin/lipo", ["-info", url.path])
-        return result.code == 0 && result.stdout.contains("arm64")
+        #if arch(arm64)
+        let slice = "arm64"
+        #else
+        let slice = "x86_64"
+        #endif
+        return result.code == 0 && result.stdout.contains(slice)
     }
 
     static func find(appID: Int) -> URL? {
@@ -38,8 +43,8 @@ enum SteamworksShim {
         // games too. The helper supplies the target app ID separately.
         let clientShim = Paths.innerClientMacOS.appendingPathComponent(
             "Frameworks/Steam Helper.app/Contents/MacOS/libsteam_api.dylib")
-        if isArm64(clientShim) { return clientShim }
-        if let own = find(appID: appID), isArm64(own) { return own }
+        if supportsHostArch(clientShim) { return clientShim }
+        if let own = find(appID: appID), supportsHostArch(own) { return own }
         return genericShim()
     }
 
@@ -63,7 +68,7 @@ enum SteamworksShim {
                     for entry in entries {
                         let name = entry.lastPathComponent
                         if (name == "libsteam_api.dylib" || name == "steam_api.dylib"),
-                           isArm64(entry) {
+                           supportsHostArch(entry) {
                             return entry
                         }
                         let isDirectory = (try? entry.resourceValues(

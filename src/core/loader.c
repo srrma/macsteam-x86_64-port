@@ -6,6 +6,7 @@
 #include "../resolver/resolver.h"
 #include "../resolver/sigdb.h"
 #include "../core/macho.h"
+#include "../core/arch.h"
 #include "../core/reconcile.h"
 #include "../hooks/hooks.h"
 #include "../hooks/steamui.h"
@@ -198,7 +199,7 @@ get_sigdb_path(char *buf, size_t buf_size, uint64_t build) {
     if (!home) home = "/tmp";
 
     char dir[512];
-    sx_macsteam_support_path(dir, sizeof(dir), home, "signatures/macos.arm64");
+    sx_macsteam_support_path(dir, sizeof(dir), home, SX_SIGNATURE_DIR);
 
     if (build && sigdb_for_build(dir, build, buf, buf_size) == 0)
         return;
@@ -314,6 +315,14 @@ static void *loader_worker(void *unused) {
     int resolved_count = sx_resolve_all_ex(mh, slide, dylib_path, &sigdb, &resolved);
     SX_LOG("signatures: %d/%d resolved", resolved_count, sigdb.sig_count);
 
+    // x86_64 profiles carry reviewed struct offsets; arm64 profiles leave
+    // them zero and keep the runtime-decoded paths in reconcile/stats.
+    if (sigdb.engine_global || sigdb.package_cache)
+        sx_reconcile_set_layout((uintptr_t)slide + sigdb.engine_global, sigdb.package_cache,
+                                sigdb.package_cache_vtable ? (uintptr_t)slide + sigdb.package_cache_vtable : 0);
+    if (sigdb.stats_job_owner || sigdb.stats_job_game)
+        sx_hooks_stats_set_layout(sigdb.stats_job_owner, sigdb.stats_job_game);
+
     sx_config_current = &cfg;
 
     // Patch stats caches before Steam's first game launch. Idempotent and
@@ -333,8 +342,16 @@ static void *loader_worker(void *unused) {
     sx_hooks_apps_force_ready();
 
     setup_library_refresh(&resolved, &cfg);
+#if defined(__x86_64__)
+    // On x86_64 the initial package parse races hook installation and wins,
+    // so arm the deferred package-cache re-read on every launch: the first
+    // post-login library refresh re-parses packages through PkgParse and
+    // the injection actually lands. (arm64 keeps the late-injection-only arm.)
+    sx_reconcile_arm_after_inject();
+#else
     if (late_injection)
         sx_reconcile_arm_after_inject();
+#endif
 
     sx_resolve_result_free(&resolved);
     sx_sigdb_free(&sigdb);
