@@ -70,8 +70,8 @@ made for.
      picks up injected games without a restart.
    - *Relaunch persistence* — interposes `execv/execve/posix_spawn` so
      Steam self-restarts keep the injection.
-   - *OnlineFix* — routes online games through fix servers; currently
-     inactive on Intel (see Limitations).
+   - *OnlineFix* — routes online games through fix servers (presents
+     app 480 to online services for configured games).
 4. **SteamUI patches** run at runtime over the CEF debug bridge (the
    dylib enables `.cef-enable-remote-debugging` and spawns the config
    app's `--hubcap-store-bridge`): hides "What's New" and cloud-error
@@ -140,10 +140,16 @@ Everything is logged to `~/Library/Application Support/macsteam/macsteam.log`.
 
 ## Known limitations on Intel (this build)
 
-- **OnlineFix inactive** — needs Intel signatures for SpawnProcess /
-  BuildSpawnEnvBlock / SetAppIDForCurrentPipe / networking dispatch,
-  which the current Intel profile doesn't include yet. The dylib logs
-  `inactive: required target unavailable` and otherwise works.
+- **OnlineFix works on Intel** — all seven hooks are in the profile
+  (SpawnProcess, BuildSpawnEnvBlock, OptedInMask, SetAppIDForCurrentPipe,
+  PostCallbackToPipe, and the IClientUtils/NetworkingSockets IPC
+  dispatches) and were verified live: launching a configured game logs
+  `launch game=… session=480`, identity queries, stats-callback rewrites,
+  and networking activation. Enable it per game via the config app's
+  right-click **OnlineFix…** menu. It only affects how the game's
+  AppID is presented (480 for online services, real id locally per the
+  toggles); backend-authenticated multiplayer still rejects spoofed
+  entitlements, and VAC-secured servers remain a ban risk.
 - **Stats transport instrument deprecated** — the mid-worker response
   rewrite is off; schema fetching still works via the worker hook.
 - Package-parse injection can race hook installation on cold start; the
